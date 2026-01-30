@@ -1,0 +1,148 @@
+import json
+import tkinter as tk
+from tkinter import ttk
+
+class PVCalibrationTab(ttk.Frame):
+    """
+    Pressure/Vacuum calibration by ADAM bus/channel (kPa offsets).
+    - Displays raw kPa (no offset applied)
+    - Lets you enter an offset per bus/channel (kPa)
+    - Shows adjusted value = raw + offset
+    - Applies offsets into AdamMux so all callers see adjusted values
+    JSON file shape:
+      {
+        "A": [offset_kpa for channels 0..7],
+        "B": [offset_kpa for channels 0..7]
+      }
+    """
+    CHANNELS = list(range(8))  # ADAM channels 0..7
+
+    def __init__(self, parent, adam_mux, config_path: str = "pv_calibration.json"):
+        super().__init__(parent)
+        self.adam_mux = adam_mux
+        self.config_path = str(config_path)
+        # Model vars: offset StringVars; labels for raw/adjusted
+        self._offset_vars = {"A": [tk.StringVar(value="0.0") for _ in self.CHANNELS],
+                             "B": [tk.StringVar(value="0.0") for _ in self.CHANNELS]}
+        self._raw_labels = {"A": [], "B": []}
+        self._adj_labels = {"A": [], "B": []}
+
+        self._build()
+        # Load file, apply to AdamMux, and reflect in UI
+        self.load_config()
+        self.apply_all()
+        # Start periodic refresh of raw/adjusted kPa display
+        self.after(1000, self._refresh_values)
+
+    def _build(self):
+        # Header row with buttons
+        hdr = ttk.Frame(self)
+        hdr.pack(fill="x", padx=10, pady=8)
+        ttk.Label(hdr, text="PV Calibration (kPa offsets per ADAM channel)", style="Header.TLabel").pack(side="left")
+        btns = ttk.Frame(hdr); btns.pack(side="right")
+        ttk.Button(btns, text="Load", command=self.load_config).pack(side="left", padx=4)
+        ttk.Button(btns, text="Save", command=self.save_config).pack(side="left", padx=4)
+        ttk.Button(btns, text="Apply All", command=self.apply_all).pack(side="left", padx=4)
+
+        # Two sections: ADAM A and ADAM B
+        for bus in ("A", "B"):
+            box = ttk.Labelframe(self, text=f"ADAM {bus}")
+            box.pack(fill="x", padx=10, pady=6)
+
+            # headers
+            row0 = ttk.Frame(box); row0.pack(fill="x", padx=6, pady=(4, 2))
+            for txt, w in (("Channel", 8), ("Raw (kPa)", 14), ("Offset (kPa)", 14), ("Adjusted (kPa)", 16)):
+                ttk.Label(row0, text=txt, width=w, style="Small.TLabel").pack(side="left", padx=4)
+
+            # rows 0..7
+            for ch in self.CHANNELS:
+                row = ttk.Frame(box); row.pack(fill="x", padx=6, pady=2)
+                ttk.Label(row, text=f"{ch}", width=8).pack(side="left", padx=4)
+
+                raw_lbl = ttk.Label(row, text="---", width=14)
+                raw_lbl.pack(side="left", padx=4)
+                self._raw_labels[bus].append(raw_lbl)
+
+                off_ent = ttk.Entry(row, textvariable=self._offset_vars[bus][ch], width=12)
+                off_ent.pack(side="left", padx=4)
+
+                adj_lbl = ttk.Label(row, text="---", width=16)
+                adj_lbl.pack(side="left", padx=4)
+                self._adj_labels[bus].append(adj_lbl)
+
+    def _parse_offset(self, s: str) -> float:
+        try:
+            return float(str(s).strip())
+        except Exception:
+            return 0.0
+
+    def _refresh_values(self):
+        # Update raw and adjusted labels from current readings and offsets
+        for bus in ("A", "B"):
+            for ch in self.CHANNELS:
+                raw = self.adam_mux.get_channel_kpa_raw(bus, ch)
+                off = self._parse_offset(self._offset_vars[bus][ch].get())
+
+                # Raw: keep with two decimals for inspection
+                if isinstance(raw, (int, float)):
+                    try:
+                        self._raw_labels[bus][ch].config(text=f"{float(raw):.2f}")
+                    except Exception:
+                        self._raw_labels[bus][ch].config(text="---")
+                else:
+                    self._raw_labels[bus][ch].config(text="---")
+
+                # Adjusted: integer, no decimals
+                try:
+                    if isinstance(raw, (int, float)):
+                        adj_int = int(round(float(raw) + float(off)))
+                    else:
+                        # If raw unavailable, show the offset itself as an integer
+                        adj_int = int(round(float(off)))
+                    self._adj_labels[bus][ch].config(text=f"{adj_int:d}")
+                except Exception:
+                    self._adj_labels[bus][ch].config(text="---")
+
+        self.after(1000, self._refresh_values)
+
+    def apply_all(self):
+        # Push offsets to AdamMux (makes them live for the whole app)
+        for bus in ("A", "B"):
+            for ch in self.CHANNELS:
+                off = self._parse_offset(self._offset_vars[bus][ch].get())
+                try:
+                    self.adam_mux.set_channel_offset(bus, ch, off)
+                except Exception:
+                    pass
+
+    def save_config(self):
+        data = {"A": [], "B": []}
+        for bus in ("A", "B"):
+            for ch in self.CHANNELS:
+                data[bus].append(self._parse_offset(self._offset_vars[bus][ch].get()))
+        try:
+            with open(self.config_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+        except Exception as e:
+            print(f"[PV CAL] Save failed: {e}")
+
+    def load_config(self):
+        try:
+            with open(self.config_path, "r", encoding="utf-8") as f:
+                data = json.load(f) or {}
+        except FileNotFoundError:
+            return
+        except Exception as e:
+            print(f"[PV CAL] Load failed: {e}")
+            return
+        for bus in ("A", "B"):
+            arr = data.get(bus) or []
+            for ch in self.CHANNELS:
+                try:
+                    val = float(arr[ch]) if ch < len(arr) else 0.0
+                except Exception:
+                    val = 0.0
+                try:
+                    self._offset_vars[bus][ch].set(f"{val:.3f}")
+                except Exception:
+                    pass
