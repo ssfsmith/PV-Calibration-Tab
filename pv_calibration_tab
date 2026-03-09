@@ -5,10 +5,12 @@ from tkinter import ttk
 class PVCalibrationTab(ttk.Frame):
     """
     Pressure/Vacuum calibration by ADAM bus/channel (kPa offsets).
-    - Displays raw kPa (no offset applied)
+
+    - Displays raw kPa (no offset applied) from AdamMux
     - Lets you enter an offset per bus/channel (kPa)
-    - Shows adjusted value = raw + offset
-    - Applies offsets into AdamMux so all callers see adjusted values
+    - Shows adjusted value = raw + offset (kPa)
+    - Applies offsets into AdamMux so all callers see adjusted kPa values
+
     JSON file shape:
       {
         "A": [offset_kpa for channels 0..7],
@@ -21,16 +23,21 @@ class PVCalibrationTab(ttk.Frame):
         super().__init__(parent)
         self.adam_mux = adam_mux
         self.config_path = str(config_path)
+
         # Model vars: offset StringVars; labels for raw/adjusted
-        self._offset_vars = {"A": [tk.StringVar(value="0.0") for _ in self.CHANNELS],
-                             "B": [tk.StringVar(value="0.0") for _ in self.CHANNELS]}
+        self._offset_vars = {
+            "A": [tk.StringVar(value="0.0") for _ in self.CHANNELS],
+            "B": [tk.StringVar(value="0.0") for _ in self.CHANNELS],
+        }
         self._raw_labels = {"A": [], "B": []}
         self._adj_labels = {"A": [], "B": []}
 
         self._build()
+
         # Load file, apply to AdamMux, and reflect in UI
         self.load_config()
         self.apply_all()
+
         # Start periodic refresh of raw/adjusted kPa display
         self.after(1000, self._refresh_values)
 
@@ -38,8 +45,13 @@ class PVCalibrationTab(ttk.Frame):
         # Header row with buttons
         hdr = ttk.Frame(self)
         hdr.pack(fill="x", padx=10, pady=8)
-        ttk.Label(hdr, text="PV Calibration (kPa offsets per ADAM channel)", style="Header.TLabel").pack(side="left")
-        btns = ttk.Frame(hdr); btns.pack(side="right")
+        ttk.Label(
+            hdr,
+            text="PV Calibration (kPa offsets per ADAM channel)",
+            style="Header.TLabel"
+        ).pack(side="left")
+        btns = ttk.Frame(hdr)
+        btns.pack(side="right")
         ttk.Button(btns, text="Load", command=self.load_config).pack(side="left", padx=4)
         ttk.Button(btns, text="Save", command=self.save_config).pack(side="left", padx=4)
         ttk.Button(btns, text="Apply All", command=self.apply_all).pack(side="left", padx=4)
@@ -50,13 +62,16 @@ class PVCalibrationTab(ttk.Frame):
             box.pack(fill="x", padx=10, pady=6)
 
             # headers
-            row0 = ttk.Frame(box); row0.pack(fill="x", padx=6, pady=(4, 2))
+            row0 = ttk.Frame(box)
+            row0.pack(fill="x", padx=6, pady=(4, 2))
             for txt, w in (("Channel", 8), ("Raw (kPa)", 14), ("Offset (kPa)", 14), ("Adjusted (kPa)", 16)):
                 ttk.Label(row0, text=txt, width=w, style="Small.TLabel").pack(side="left", padx=4)
 
             # rows 0..7
             for ch in self.CHANNELS:
-                row = ttk.Frame(box); row.pack(fill="x", padx=6, pady=2)
+                row = ttk.Frame(box)
+                row.pack(fill="x", padx=6, pady=2)
+
                 ttk.Label(row, text=f"{ch}", width=8).pack(side="left", padx=4)
 
                 raw_lbl = ttk.Label(row, text="---", width=14)
@@ -77,10 +92,16 @@ class PVCalibrationTab(ttk.Frame):
             return 0.0
 
     def _refresh_values(self):
-        # Update raw and adjusted labels from current readings and offsets
+        # Update raw and adjusted labels from current readings and offsets (kPa)
         for bus in ("A", "B"):
             for ch in self.CHANNELS:
-                raw = self.adam_mux.get_channel_kpa_raw(bus, ch)
+                raw = None
+                try:
+                    # Raw kPa (no offset)
+                    raw = self.adam_mux.get_channel_kpa_raw(bus, ch)
+                except Exception:
+                    raw = None
+
                 off = self._parse_offset(self._offset_vars[bus][ch].get())
 
                 # Raw: keep with two decimals for inspection
@@ -106,7 +127,7 @@ class PVCalibrationTab(ttk.Frame):
         self.after(1000, self._refresh_values)
 
     def apply_all(self):
-        # Push offsets to AdamMux (makes them live for the whole app)
+        # Push offsets to AdamMux (makes them live for the whole app) — kPa
         for bus in ("A", "B"):
             for ch in self.CHANNELS:
                 off = self._parse_offset(self._offset_vars[bus][ch].get())
@@ -116,6 +137,7 @@ class PVCalibrationTab(ttk.Frame):
                     pass
 
     def save_config(self):
+        # Persist kPa offsets
         data = {"A": [], "B": []}
         for bus in ("A", "B"):
             for ch in self.CHANNELS:
@@ -135,6 +157,7 @@ class PVCalibrationTab(ttk.Frame):
         except Exception as e:
             print(f"[PV CAL] Load failed: {e}")
             return
+
         for bus in ("A", "B"):
             arr = data.get(bus) or []
             for ch in self.CHANNELS:
